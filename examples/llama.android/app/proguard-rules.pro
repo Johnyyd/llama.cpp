@@ -27,3 +27,13 @@
     public static int v(...);
     public static int d(...);
 }
+
+# Optional JVM dependencies referenced by Ktor / Netty
+-dontwarn io.netty.internal.tcnative.**
+-dontwarn java.lang.management.**
+-dontwarn org.apache.log4j.**
+-dontwarn org.apache.logging.log4j.**
+-dontwarn org.conscrypt.**
+-dontwarn org.eclipse.jetty.npn.**
+-dontwarn org.slf4j.impl.StaticLoggerBinder
+-dontwarn reactor.blockhound.integration.**

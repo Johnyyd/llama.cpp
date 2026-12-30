@@ -10,7 +10,7 @@ android {
     defaultConfig {
         applicationId = "com.example.llama.aichat"
 
-        minSdk = 33
+        minSdk = 30
         targetSdk = 36
 
         versionCode = 1
@@ -44,11 +44,30 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    kotlin {
+        jvmToolchain(17)
+
+        compileOptions {
+            targetCompatibility = JavaVersion.VERSION_17
+        }
+    }
+    packaging {
+        resources {
+            excludes += listOf(
+                "META-INF/INDEX.LIST",
+                "META-INF/io.netty.versions.properties",
+            )
+        }
+    }
 }
 
 dependencies {
     implementation(libs.bundles.androidx)
     implementation(libs.material)
+
+    // Ktor HTTP server for qnt-cli integration
+    implementation("io.ktor:ktor-server-cio:3.1.1")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:3.1.1")
 
     implementation(project(":lib"))
 

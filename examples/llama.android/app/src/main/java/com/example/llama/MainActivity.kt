@@ -23,6 +23,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.ktor.http.*
+import io.ktor.server.application.*
+import io.ktor.server.cio.*
+import io.ktor.server.engine.*
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -39,6 +50,8 @@ class MainActivity : AppCompatActivity() {
     // Arm AI Chat inference engine
     private lateinit var engine: InferenceEngine
     private var generationJob: Job? = null
+    private var httpServer: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+    private val inferenceMutex = Mutex()
 
     // Conversation states
     private var isModelReady = false
@@ -66,6 +79,9 @@ class MainActivity : AppCompatActivity() {
             engine = AiChat.getInferenceEngine(applicationContext)
         }
 
+        // Start HTTP server for qnt-cli integration
+        startQntCliServer()
+
         // Upon CTA button tapped
         userActionFab.setOnClickListener {
             if (isModelReady) {
@@ -76,6 +92,141 @@ class MainActivity : AppCompatActivity() {
                 getContent.launch(arrayOf("*/*"))
             }
         }
+    }
+
+    /**
+     * Start HTTP server for qnt-cli integration
+     * Listens on port 8090 on all interfaces, OpenAI-compatible endpoints
+     */
+    private fun startQntCliServer() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            httpServer = embeddedServer(CIO, port = 8090, host = "0.0.0.0") {
+                routing {
+                    post("/v1/chat/completions") {
+                        val body = call.receiveText()
+                        if (!isModelReady) {
+                            val err = JSONObject().put(
+                                "error",
+                                JSONObject()
+                                    .put("message", "No model loaded. Select a GGUF file in the app first.")
+                                    .put("type", "invalid_request_error")
+                                    .put("code", "model_not_loaded")
+                            ).toString()
+                            call.respondText(err, ContentType.Application.Json, HttpStatusCode.BadRequest)
+                            return@post
+                        }
+
+                        try {
+                            val req = JSONObject(body)
+                            val stream = req.optBoolean("stream", false)
+                            val maxTokens = req.optInt("max_tokens", InferenceEngine.DEFAULT_PREDICT_LENGTH)
+                            val prompt = extractPrompt(req.optJSONArray("messages"))
+
+                            if (stream) {
+                                call.respondTextWriter(contentType = ContentType.Text.EventStream) {
+                                    inferenceMutex.withLock {
+                                        val id = "chatcmpl-${UUID.randomUUID()}"
+                                        this@MainActivity.engine.sendUserPrompt(prompt, maxTokens).collect { token ->
+                                            val chunk = JSONObject()
+                                                .put("id", id)
+                                                .put("object", "chat.completion.chunk")
+                                                .put("model", "gguf-model")
+                                                .put(
+                                                    "choices",
+                                                    JSONArray().put(
+                                                        JSONObject()
+                                                            .put("index", 0)
+                                                            .put("delta", JSONObject().put("content", token))
+                                                    )
+                                                )
+                                            write("data: $chunk\n\n")
+                                            flush()
+                                        }
+                                        val doneChunk = JSONObject()
+                                            .put("id", id)
+                                            .put("object", "chat.completion.chunk")
+                                            .put("model", "gguf-model")
+                                            .put(
+                                                "choices",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("index", 0)
+                                                        .put("delta", JSONObject())
+                                                        .put("finish_reason", "stop")
+                                                )
+                                            )
+                                        write("data: $doneChunk\n\n")
+                                        write("data: [DONE]\n\n")
+                                        flush()
+                                    }
+                                }
+                            } else {
+                                val content = inferenceMutex.withLock {
+                                    val sb = StringBuilder()
+                                    this@MainActivity.engine.sendUserPrompt(prompt, maxTokens).collect { token ->
+                                        sb.append(token)
+                                    }
+                                    sb.toString()
+                                }
+                                val resp = JSONObject()
+                                    .put("id", "chatcmpl-${UUID.randomUUID()}")
+                                    .put("object", "chat.completion")
+                                    .put("model", "gguf-model")
+                                    .put(
+                                        "choices",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("index", 0)
+                                                .put(
+                                                    "message",
+                                                    JSONObject()
+                                                        .put("role", "assistant")
+                                                        .put("content", content)
+                                                )
+                                                .put("finish_reason", "stop")
+                                        )
+                                    )
+                                    .toString()
+                                call.respondText(resp, ContentType.Application.Json)
+                            }
+                        } catch (e: Exception) {
+                            val err = JSONObject().put(
+                                "error",
+                                JSONObject()
+                                    .put("message", e.message ?: "Bad request")
+                                    .put("type", "invalid_request_error")
+                                    .put("code", 400)
+                            ).toString()
+                            call.respondText(err, ContentType.Application.Json, HttpStatusCode.BadRequest)
+                        }
+                    }
+                    get("/v1/models") {
+                        call.respondText(
+                            """{"data":[{"id":"gguf-model","object":"model","owned_by":"user"}]}""",
+                            ContentType.Application.Json
+                        )
+                    }
+                }
+            }.start(wait = false)
+            Log.i(TAG, "qnt-cli HTTP server started on port 8090")
+        }
+    }
+
+    private fun extractPrompt(messages: JSONArray?): String {
+        if (messages == null || messages.length() == 0) return ""
+        val parts = mutableListOf<String>()
+        for (i in 0 until messages.length()) {
+            val msg = messages.optJSONObject(i) ?: continue
+            val role = msg.optString("role", "user")
+            val content = msg.optString("content", "")
+            if (content.isNotEmpty()) {
+                if (messages.length() == 1 && role == "user") {
+                    return content
+                }
+                parts.add("$role: $content")
+            }
+        }
+        return parts.joinToString("\n\n")
     }
 
     private val getContent = registerForActivityResult(
@@ -237,6 +388,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // Stop HTTP server when app destroys
+        httpServer?.stop(100, 100)
         engine.destroy()
         super.onDestroy()
     }
