@@ -1,14 +1,22 @@
 #include <android/log.h>
 #include <jni.h>
-#include <iomanip>
+#include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <unistd.h>
+#include <vector>
 #include <sampling.h>
 
 #include "logging.h"
 #include "chat.h"
 #include "common.h"
+#include "gguf.h"
+#include "ggml-backend.h"
+#include "ggml-rpc.h"
 #include "llama.h"
 
 template<class T>
@@ -39,6 +47,173 @@ static common_batch                       g_batch;
 static common_chat_templates_ptr          g_chat_templates;
 static common_sampler                   * g_sampler;
 
+static std::string                        g_native_lib_dir;
+static std::atomic<bool>                  g_rpc_server_running{false};
+static std::atomic<bool>                  g_rpc_client_registered{false};
+
+static ggml_backend_reg_t get_rpc_backend_reg() {
+    ggml_backend_reg_t reg = ggml_backend_reg_by_name("RPC");
+    if (!reg && !g_native_lib_dir.empty()) {
+        ggml_backend_load_all_from_path(g_native_lib_dir.c_str());
+        reg = ggml_backend_reg_by_name("RPC");
+    }
+    return reg;
+}
+
+static bool is_rpc_device(ggml_backend_dev_t dev) {
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    if (!reg) {
+        return false;
+    }
+    const char * name = ggml_backend_reg_name(reg);
+    return name != nullptr && std::string(name).rfind("RPC", 0) == 0;
+}
+
+static std::vector<std::string> parse_rpc_servers(const std::string & servers) {
+    std::vector<std::string> endpoints;
+    std::stringstream ss(servers);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        const size_t start = item.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) {
+            continue;
+        }
+        const size_t end = item.find_last_not_of(" \t\r\n");
+        endpoints.push_back(item.substr(start, end - start + 1));
+    }
+    return endpoints;
+}
+
+static int get_model_layer_count(const char * model_path) {
+    gguf_init_params params = {
+        /* .no_alloc = */ true,
+        /* .ctx      = */ nullptr,
+    };
+    gguf_context * ctx = gguf_init_from_file(model_path, params);
+    if (!ctx) {
+        return -1;
+    }
+
+    int n_layer = -1;
+    const int64_t arch_id = gguf_find_key(ctx, "general.architecture");
+    if (arch_id >= 0) {
+        const char * arch = gguf_get_val_str(ctx, arch_id);
+        if (arch) {
+            const std::string key = std::string(arch) + ".block_count";
+            const int64_t block_id = gguf_find_key(ctx, key.c_str());
+            if (block_id >= 0) {
+                n_layer = (int) gguf_get_val_u32(ctx, block_id);
+            }
+        }
+    }
+    gguf_free(ctx);
+    return n_layer;
+}
+
+static bool register_rpc_servers(
+        const std::vector<std::string> & endpoints,
+        std::vector<ggml_backend_dev_t> & out_devices) {
+    out_devices.clear();
+    if (endpoints.empty()) {
+        return true;
+    }
+
+    ggml_backend_reg_t rpc_reg = get_rpc_backend_reg();
+    if (!rpc_reg) {
+        LOGe("%s: RPC backend not available", __func__);
+        return false;
+    }
+
+    using add_server_fn_t = ggml_backend_reg_t (*)(const char *);
+    auto add_server = (add_server_fn_t) ggml_backend_reg_get_proc_address(
+            rpc_reg, "ggml_backend_rpc_add_server");
+    if (!add_server) {
+        LOGe("%s: ggml_backend_rpc_add_server not found", __func__);
+        return false;
+    }
+
+    for (const auto & endpoint : endpoints) {
+        ggml_backend_reg_t reg = add_server(endpoint.c_str());
+        if (!reg) {
+            LOGe("%s: Failed to connect to RPC server %s", __func__, endpoint.c_str());
+            return false;
+        }
+        ggml_backend_register(reg);
+        g_rpc_client_registered.store(true);
+        const size_t n_devs = ggml_backend_reg_dev_count(reg);
+        LOGi("%s: Registered RPC server %s (%zu device(s))",
+             __func__, endpoint.c_str(), n_devs);
+        for (size_t i = 0; i < n_devs; i++) {
+            out_devices.push_back(ggml_backend_reg_dev_get(reg, i));
+        }
+    }
+    return true;
+}
+
+static int start_rpc_server_background(const std::string & endpoint) {
+    if (g_rpc_server_running.load()) {
+        LOGi("%s: RPC server already running", __func__);
+        return 0;
+    }
+
+    ggml_backend_reg_t rpc_reg = get_rpc_backend_reg();
+    if (!rpc_reg) {
+        LOGe("%s: RPC backend not available", __func__);
+        return 1;
+    }
+
+    using start_server_fn_t = void (*)(
+            const char *, const char *, size_t, size_t, ggml_backend_dev_t *);
+    auto start_server = (start_server_fn_t) ggml_backend_reg_get_proc_address(
+            rpc_reg, "ggml_backend_rpc_start_server");
+    if (!start_server) {
+        LOGe("%s: ggml_backend_rpc_start_server not found", __func__);
+        return 2;
+    }
+
+    std::vector<ggml_backend_dev_t> devices;
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (is_rpc_device(dev)) {
+            continue;
+        }
+        const auto type = ggml_backend_dev_type(dev);
+        if (type != GGML_BACKEND_DEVICE_TYPE_CPU &&
+            type != GGML_BACKEND_DEVICE_TYPE_ACCEL) {
+            devices.push_back(dev);
+        }
+    }
+    if (devices.empty()) {
+        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (cpu) {
+            devices.push_back(cpu);
+        }
+    }
+    if (devices.empty()) {
+        LOGe("%s: No devices available for RPC server", __func__);
+        return 3;
+    }
+
+    const unsigned hw_threads = std::thread::hardware_concurrency();
+    const size_t n_threads = std::max<size_t>(1, hw_threads / 2);
+
+    g_rpc_server_running.store(true);
+    try {
+        std::thread([start_server, endpoint, n_threads, devices]() mutable {
+            LOGi("RPC server listening on %s", endpoint.c_str());
+            start_server(endpoint.c_str(), nullptr, n_threads, devices.size(), devices.data());
+            LOGi("RPC server stopped");
+            g_rpc_server_running.store(false);
+        }).detach();
+    } catch (const std::exception & e) {
+        g_rpc_server_running.store(false);
+        LOGe("%s: Failed to start RPC server thread: %s", __func__, e.what());
+        return 4;
+    }
+
+    return 0;
+}
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unused*/, jstring nativeLibDir) {
@@ -47,6 +222,7 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unu
 
     // Loading all CPU backend variants
     const auto *path_to_backend = env->GetStringUTFChars(nativeLibDir, 0);
+    g_native_lib_dir = path_to_backend;
     LOGi("Loading backends from %s", path_to_backend);
     ggml_backend_load_all_from_path(path_to_backend);
     env->ReleaseStringUTFChars(nativeLibDir, path_to_backend);
@@ -58,19 +234,94 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unu
 
 extern "C"
 JNIEXPORT jint JNICALL
-Java_com_arm_aichat_internal_InferenceEngineImpl_load(JNIEnv *env, jobject, jstring jmodel_path) {
+Java_com_arm_aichat_internal_InferenceEngineImpl_load(
+        JNIEnv *env,
+        jobject,
+        jstring jmodel_path,
+        jstring jrpc_servers) {
+    const auto *model_path = env->GetStringUTFChars(jmodel_path, 0);
+    if (!model_path) {
+        return 1;
+    }
+    const std::string model_path_str(model_path);
+    env->ReleaseStringUTFChars(jmodel_path, model_path);
+
+    std::string rpc_servers_str;
+    if (jrpc_servers) {
+        const auto *rpc_servers = env->GetStringUTFChars(jrpc_servers, nullptr);
+        if (rpc_servers) {
+            rpc_servers_str = rpc_servers;
+            env->ReleaseStringUTFChars(jrpc_servers, rpc_servers);
+        }
+    }
+
     llama_model_params model_params = llama_model_default_params();
 
-    const auto *model_path = env->GetStringUTFChars(jmodel_path, 0);
-    LOGd("%s: Loading model from: \n%s\n", __func__, model_path);
+    std::vector<ggml_backend_dev_t> selected_devices;
+    const auto endpoints = parse_rpc_servers(rpc_servers_str);
+    std::vector<ggml_backend_dev_t> rpc_devices;
+    if (!endpoints.empty()) {
+        if (!register_rpc_servers(endpoints, rpc_devices)) {
+            LOGe("%s: Failed to register RPC servers: %s", __func__, rpc_servers_str.c_str());
+            return 2;
+        }
+    }
 
-    auto *model = llama_model_load_from_file(model_path, model_params);
-    env->ReleaseStringUTFChars(jmodel_path, model_path);
+    if (!rpc_devices.empty() || g_rpc_client_registered.load()) {
+        // Build explicit device list so stale RPC servers from an earlier load are not reused.
+        selected_devices.insert(selected_devices.end(), rpc_devices.begin(), rpc_devices.end());
+        for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+            if (is_rpc_device(dev)) {
+                continue;
+            }
+            const auto type = ggml_backend_dev_type(dev);
+            if (type == GGML_BACKEND_DEVICE_TYPE_CPU ||
+                type == GGML_BACKEND_DEVICE_TYPE_ACCEL) {
+                continue;
+            }
+            selected_devices.push_back(dev);
+        }
+        selected_devices.push_back(nullptr);
+        model_params.devices = selected_devices.data();
+    }
+
+    if (!rpc_devices.empty()) {
+        // Split layers between local CPU and RPC devices instead of offloading everything remotely.
+        const int n_layer = get_model_layer_count(model_path_str.c_str());
+        if (n_layer > 0) {
+            model_params.n_gpu_layers = std::max(1, (n_layer + 1) / 2);
+            LOGi("%s: Splitting layers: %d of %d offloaded to RPC/local devices",
+                 __func__, model_params.n_gpu_layers, n_layer + 1);
+        }
+    }
+
+    LOGd("%s: Loading model from: \n%s\nRPC servers: %s\n",
+         __func__, model_path_str.c_str(),
+         rpc_servers_str.empty() ? "(none)" : rpc_servers_str.c_str());
+
+    auto *model = llama_model_load_from_file(model_path_str.c_str(), model_params);
     if (!model) {
         return 1;
     }
     g_model = model;
     return 0;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_nativeStartRpcServer(
+        JNIEnv *env,
+        jobject /*unused*/,
+        jstring jendpoint) {
+    const auto *endpoint = env->GetStringUTFChars(jendpoint, nullptr);
+    if (!endpoint) {
+        return 1;
+    }
+    const std::string endpoint_str(endpoint);
+    env->ReleaseStringUTFChars(jendpoint, endpoint);
+    LOGi("%s: Starting RPC server on %s", __func__, endpoint_str.c_str());
+    return start_rpc_server_background(endpoint_str);
 }
 
 static llama_context *init_context(llama_model *model, const int n_ctx = DEFAULT_CONTEXT_SIZE) {
@@ -542,6 +793,22 @@ Java_com_arm_aichat_internal_InferenceEngineImpl_generateNextToken(
     return result;
 }
 
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_nativeClearContext(JNIEnv * /*unused*/, jobject /*unused*/) {
+    if (!g_context) {
+        LOGe("%s: context is null", __func__);
+        return 1;
+    }
+
+    reset_long_term_states();
+    reset_short_term_states();
+    if (g_sampler) {
+        common_sampler_reset(g_sampler);
+    }
+    return 0;
+}
 
 extern "C"
 JNIEXPORT void JNICALL

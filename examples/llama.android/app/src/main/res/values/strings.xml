@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">AI Chat basic sample</string>
+    <string name="load_model">Load model</string>
+    <string name="clear_context">Clear context</string>
+    <string name="worker_mode">Worker mode (RPC server :8090)</string>
+    <string name="rpc_server_hint">Worker RPC IP:port (e.g. 192.168.1.20:8090)</string>
+    <string name="add_rpc_server">+ Add Worker</string>
+    <string name="remove">Remove</string>
+    <string name="rpc_status_master">Master mode: local model or connect to Worker RPC</string>
 </resources>

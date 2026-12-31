@@ -30,6 +30,8 @@ if(DEFINED ANDROID_ABI)
     endif()
 endif()
 
+set(GGML_RPC ON CACHE BOOL "Enable RPC backend for multi-device inference" FORCE)
+
 set(LLAMA_SRC ${CMAKE_CURRENT_LIST_DIR}/../../../../../../)
 add_subdirectory(${LLAMA_SRC} build-llama)
 

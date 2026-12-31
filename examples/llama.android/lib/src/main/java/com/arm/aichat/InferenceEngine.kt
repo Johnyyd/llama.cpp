@@ -16,9 +16,10 @@ interface InferenceEngine {
     /**
      * Load a model from the given path.
      *
+     * @param rpcServers Comma-separated list of ggml RPC servers, e.g. "192.168.1.20:8090".
      * @throws UnsupportedArchitectureException if model architecture not supported
      */
-    suspend fun loadModel(pathToModel: String)
+    suspend fun loadModel(pathToModel: String, rpcServers: String = "")
 
     /**
      * Sends a system prompt to the loaded model
@@ -34,6 +35,19 @@ interface InferenceEngine {
      * Runs a benchmark with the specified parameters.
      */
     suspend fun bench(pp: Int, tg: Int, pl: Int, nr: Int = 1): String
+
+    /**
+     * Clears the conversation context and KV cache without unloading the model.
+     */
+    suspend fun clearContext()
+
+    /**
+     * Starts the built-in ggml RPC server on a background thread.
+     *
+     * @param endpoint Endpoint to listen on, e.g. "0.0.0.0:8090".
+     * @return true if the server was started (or was already running).
+     */
+    suspend fun startRpcServer(endpoint: String = DEFAULT_RPC_ENDPOINT): Boolean
 
     /**
      * Unloads the currently loaded model.
@@ -68,6 +82,7 @@ interface InferenceEngine {
 
     companion object {
         const val DEFAULT_PREDICT_LENGTH = 1024
+        const val DEFAULT_RPC_ENDPOINT = "0.0.0.0:8090"
     }
 }
 

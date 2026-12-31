@@ -83,7 +83,10 @@ internal class InferenceEngineImpl private constructor(
     private external fun init(nativeLibDir: String)
 
     @FastNative
-    private external fun load(modelPath: String): Int
+    private external fun load(modelPath: String, rpcServers: String): Int
+
+    @FastNative
+    private external fun nativeStartRpcServer(endpoint: String): Int
 
     @FastNative
     private external fun prepare(): Int
@@ -93,6 +96,9 @@ internal class InferenceEngineImpl private constructor(
 
     @FastNative
     private external fun benchModel(pp: Int, tg: Int, pl: Int, nr: Int): String
+
+    @FastNative
+    private external fun nativeClearContext(): Int
 
     @FastNative
     private external fun processSystemPrompt(systemPrompt: String): Int
@@ -147,7 +153,7 @@ internal class InferenceEngineImpl private constructor(
     /**
      * Load the LLM
      */
-    override suspend fun loadModel(pathToModel: String) =
+    override suspend fun loadModel(pathToModel: String, rpcServers: String) =
         withContext(llamaDispatcher) {
             check(_state.value is InferenceEngine.State.Initialized) {
                 "Cannot load model in ${_state.value.javaClass.simpleName}!"
@@ -164,9 +170,10 @@ internal class InferenceEngineImpl private constructor(
                 Log.i(TAG, "Loading model... \n$pathToModel")
                 _readyForSystemPrompt = false
                 _state.value = InferenceEngine.State.LoadingModel
-                load(pathToModel).let {
-                    // TODO-han.yin: find a better way to pass other error codes
-                    if (it != 0) throw UnsupportedArchitectureException()
+                load(pathToModel, rpcServers).let {
+                    // code 1 means unsupported architecture/file load failure
+                    if (it == 1) throw UnsupportedArchitectureException()
+                    if (it != 0) throw IOException("Failed to load model with RPC (code $it)")
                 }
                 prepare().let {
                     if (it != 0) throw IOException("Failed to prepare resources")
@@ -231,6 +238,7 @@ internal class InferenceEngineImpl private constructor(
             processUserPrompt(message, predictLength).let { result ->
                 if (result != 0) {
                     Log.e(TAG, "Failed to process user prompt: $result")
+                    _state.value = InferenceEngine.State.ModelReady
                     return@flow
                 }
             }
@@ -273,6 +281,36 @@ internal class InferenceEngineImpl private constructor(
             benchModel(pp, tg, pl, nr).also {
                 _state.value = InferenceEngine.State.ModelReady
             }
+        }
+
+    /**
+     * Starts the built-in ggml RPC server on a background thread
+     */
+    override suspend fun startRpcServer(endpoint: String): Boolean =
+        withContext(llamaDispatcher) {
+            Log.i(TAG, "Starting RPC server on $endpoint")
+            if (nativeStartRpcServer(endpoint) != 0) {
+                Log.e(TAG, "Failed to start RPC server on $endpoint")
+                return@withContext false
+            }
+            Log.i(TAG, "RPC server started on $endpoint")
+            true
+        }
+
+    /**
+     * Clear the conversation context and KV cache without unloading the model
+     */
+    override suspend fun clearContext() =
+        withContext(llamaDispatcher) {
+            check(_state.value is InferenceEngine.State.ModelReady) {
+                "Clear context request discarded due to: ${_state.value.javaClass.simpleName}"
+            }
+            Log.i(TAG, "Clearing conversation context and KV cache...")
+            if (nativeClearContext() != 0) {
+                throw IOException("Failed to clear context")
+            }
+            Log.i(TAG, "Context and KV cache cleared!")
+            Unit
         }
 
     /**
