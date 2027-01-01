@@ -44,7 +44,7 @@ Tất cả Worker phải dùng **cùng phiên bản giao thức RPC**, tốt nh�
 | Android app Worker | ggml RPC TCP | `0.0.0.0:8090` | Không phải HTTP |
 | Android app (mọi mode) | Nhận event trạng thái Worker | `0.0.0.0:8091` | Chỉ endpoint `/worker/event` |
 | PC `ggml-rpc-server` | ggml RPC TCP | `50052` | Dùng `-H 0.0.0.0 -p 50052` để mở mạng |
-| PC `llama-server` (Master) | HTTP OpenAI-compatible | `8080` hoặc `8090` | Tùy chọn, ví dụ dùng `8080` |
+| PC `llama-server` (Master) | HTTP OpenAI-compatible | `8080` hoặc `8090` | `127.0.0.1` chỉ truy cập được trên PC |
 | Android app Master | event gửi tới Worker app | `8091` | Chỉ hoạt động khi Master là app Android |
 
 Lưu ý quan trọng:
@@ -285,6 +285,44 @@ cmake --build build-master-hip --target llama-server -j
 
 ### Bước 3: Chạy Master
 
+Với script `run_local_llm.sh`, các Worker Android trong `RPC_WORKERS` sẽ tự nhận trạng thái load model qua cổng `8091`. Đặt `WORKER_STATUS_TARGETS` nếu muốn gửi trạng thái tới địa chỉ khác, dạng URL đầy đủ, phân cách bằng dấu phẩy:
+
+```bash
+WORKER_STATUS_TARGETS=http://192.168.1.50:8091/worker/event,http://192.168.1.51:8091/worker/event \
+  ./run_local_llm.sh
+```
+
+Mặc định script bind HTTP API vào `127.0.0.1`, nên chỉ chương trình trên PC truy cập được. Để dùng web chat hoặc OpenAI API từ một thiết bị khác trong LAN, bind vào tất cả interface:
+
+```bash
+HOST=0.0.0.0 ./run_local_llm.sh
+```
+
+Chỉ mở cổng trên mạng tin cậy. Đặt `LLAMA_API_KEY` hoặc `AGENT_OPENAI_API_KEY` để yêu cầu xác thực khi client gọi API.
+
+Không mở `http://127.0.0.1:8090/v1` để chat trực tiếp. Đây là tiền tố API; dùng giao diện chat tại `http://127.0.0.1:8090/`, hoặc gửi request tới endpoint chat:
+
+```bash
+curl http://127.0.0.1:8090/v1/models
+curl http://127.0.0.1:8090/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<model-id-from-v1-models>","messages":[{"role":"user","content":"Xin chào"}]}'
+```
+
+Thêm header `Authorization: Bearer <API_KEY>` nếu đã đặt API key.
+
+Nếu chạy `qnt-cli` trên PC Master, dùng API base URL:
+
+```bash
+export AGENT_OPENAI_BASE_URL=http://127.0.0.1:8090/v1
+```
+
+Nếu client ở điện thoại hoặc máy khác, thay `127.0.0.1` bằng IP LAN của PC.
+
+Điện thoại sẽ hiển thị các trạng thái `model_loading`, `model_loaded` hoặc `model_error`. Thông báo câu hỏi/câu trả lời chưa được chuyển tiếp khi Master là PC `llama-server`.
+
+Ví dụ chạy trực tiếp thay vì dùng script:
+
 ```bash
 ./build-master-cuda/bin/llama-server \
   -m /path/to/model.gguf \
@@ -322,23 +360,15 @@ Nếu log hiện thiết bị theo thứ tự `RPC0`, `CUDA0` thì tỷ lệ tr�
 
 ### Giới hạn trạng thái Worker
 
-Khi Master là `llama-server` trên PC, app Android Worker **không hiển thị** câu hỏi/câu trả lời/trạng thái load model, vì `llama-server` không chạy `WorkerNotifier` của app. Các điện thoại vẫn tính toán bình thường, nhưng màn hình Worker chỉ đứng ở trạng thái chờ.
-
-Nếu cần hiển thị trạng thái, có thể viết thêm script/cầu nối gửi POST JSON tới:
+Khi Master là `llama-server` trên PC, app Android Worker hiển thị trạng thái load model nếu PC gửi POST JSON tới:
 
 ```text
 http://IP_PHONE:8091/worker/event
 ```
 
-Ví dụ:
+`run_local_llm.sh` tự gửi trạng thái tới các Android Worker có cổng RPC `8090` trong `RPC_WORKERS`. Với địa chỉ khác, đặt `WORKER_STATUS_TARGETS` thành danh sách URL đầy đủ. PC Master chưa chuyển tiếp câu hỏi và câu trả lời tới Worker.
 
-```bash
-curl -X POST http://192.168.1.50:8091/worker/event \
-  -H 'Content-Type: application/json' \
-  -d '{"type":"model_loaded","model":"Qwen3-0.6B"}'
-```
-
-Hiện tại script này chưa được tích hợp tự động vào `llama-server`.
+Việc chuyển tiếp trạng thái do script khởi chạy thực hiện, không phải `llama-server`.
 
 ---
 
@@ -579,12 +609,13 @@ Build lại tất cả thiết bị từ cùng commit. Kiểm tra log `Starting 
 - Kiểm tra `AGENT_OPENAI_BASE_URL` đang trỏ tới Master, không phải Worker.
 - Kiểm tra có `/v1` ở cuối URL.
 - Kiểm tra Master đã load model chưa.
+- Nếu client chạy trên thiết bị khác, bind `llama-server` vào `0.0.0.0` (hoặc IP LAN của PC), mở firewall cho cổng HTTP và dùng IP PC thay cho `127.0.0.1`.
 - Nếu dùng Android Master: xem lại mục 12 về xung đột cổng `8090`.
 
 ### Worker Android không hiện câu hỏi/câu trả lời
 
 - Khi Master là app Android: kiểm tra Worker và Master thông nhau ở cổng `8091`.
-- Khi Master là PC `llama-server`: đây là giới hạn hiện tại vì `llama-server` không gửi event tới `/worker/event`.
+- Khi Master là PC `llama-server`: `run_local_llm.sh` chỉ gửi trạng thái load model; xác nhận Worker đang chạy và cổng `8091` có thể truy cập được từ PC.
 
 ### Lỗi OOM hoặc backend không hỗ trợ operator
 
