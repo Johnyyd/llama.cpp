@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rpcServersContainer: LinearLayout
     private lateinit var addRpcServerBtn: MaterialButton
     private lateinit var rpcStatusTv: TextView
+    private lateinit var tokenLogTv: TextView
     private val rpcServerRows = mutableListOf<View>()
 
     // Arm AI Chat inference engine
@@ -112,6 +113,7 @@ class MainActivity : AppCompatActivity() {
         rpcServersContainer = findViewById(R.id.rpc_servers_container)
         addRpcServerBtn = findViewById(R.id.add_rpc_server_btn)
         rpcStatusTv = findViewById(R.id.rpc_status_tv)
+        tokenLogTv = findViewById(R.id.token_log_tv)
         addRpcServerRow()
         addRpcServerBtn.setOnClickListener {
             addRpcServerRow()
@@ -645,6 +647,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun updateTokenStatsUi(turn: Int, turnTokens: Int, elapsedMs: Long, status: String) {
         val secs = elapsedMs / 1000.0
         val tokPerSec = if (elapsedMs > 0) turnTokens / secs else 0.0
+        val summaryLine = "Tokens: $turnTokens | ${String.format("%.1f", secs)}s | ${String.format("%.2f", tokPerSec)} tok/s (Total: $totalGeneratedTokens, Turn #$turn, $status)"
         val header = buildString {
             append("[LLM Token Log] $status\n")
             append("Turn #$turn: $turnTokens tokens | ${String.format("%.1f", secs)}s | ${String.format("%.2f", tokPerSec)} tok/s\n")
@@ -655,6 +658,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         withContext(Dispatchers.Main) {
+            tokenLogTv.text = summaryLine
             ggufTv.text = header
         }
     }
@@ -896,27 +900,28 @@ class MainActivity : AppCompatActivity() {
                 workerNotifier.emit("prompt") { put("text", userMsg) }
 
                 generationJob = lifecycleScope.launch(Dispatchers.Default) {
+                    val turn = ++turnCounter
+                    var turnTokens = 0
+                    val startMs = System.currentTimeMillis()
+                    updateTokenStatsUi(turn, 0, 0L, "generating...")
                     getEngine().sendUserPrompt(userMsg)
                         .onCompletion {
+                            val elapsedMs = System.currentTimeMillis() - startMs
+                            updateTokenStatsUi(turn, turnTokens, elapsedMs, "done")
                             val answer = lastAssistantMsg.toString()
                             if (answer.isNotEmpty()) {
                                 workerNotifier.emit("answer") { put("text", answer) }
                             }
+                            appendUiToken(formatTokenFooter(turnTokens, elapsedMs))
                             withContext(Dispatchers.Main) {
                                 isGenerating = false
                                 updateUiControls()
                             }
                         }.collect { token ->
-                            withContext(Dispatchers.Main) {
-                                val messageCount = messages.size
-                                check(messageCount > 0 && !messages[messageCount - 1].isUser)
-
-                                messages.removeAt(messageCount - 1).copy(
-                                    content = lastAssistantMsg.append(token).toString()
-                                ).let { messages.add(it) }
-
-                                messageAdapter.notifyItemChanged(messages.size - 1)
-                            }
+                            turnTokens++
+                            totalGeneratedTokens++
+                            appendUiToken(token)
+                            updateTokenStatsUi(turn, turnTokens, System.currentTimeMillis() - startMs, "generating...")
                         }
                 }
             }
