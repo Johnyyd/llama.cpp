@@ -269,7 +269,7 @@ Bật `Worker mode` trên từng điện thoại. Ghi lại IP, ví dụ:
 
 ### Bước 2: Build `llama-server` trên PC
 
-PC Master cần backend GPU cục bộ và backend RPC client:
+PC Master cần backend GPU cục bộ. Backend RPC chỉ cần nếu muốn thêm Worker PC qua `RPC_WORKERS`:
 
 ```bash
 # NVIDIA
@@ -283,14 +283,32 @@ cmake --build build-master-hip --target llama-server -j
 # Intel SYCL hoặc Vulkan tương tự như trên
 ```
 
-### Bước 3: Chạy Master
-
-Với script `run_local_llm.sh`, các Worker Android trong `RPC_WORKERS` sẽ tự nhận trạng thái load model qua cổng `8091`. Đặt `WORKER_STATUS_TARGETS` nếu muốn gửi trạng thái tới địa chỉ khác, dạng URL đầy đủ, phân cách bằng dấu phẩy:
+Build `build-rpc` hiện tại có thể chỉ bật RPC mà chưa bật backend GPU. Với AMD Radeon chạy Vulkan, tạo build có backend Vulkan:
 
 ```bash
-WORKER_STATUS_TARGETS=http://192.168.1.50:8091/worker/event,http://192.168.1.51:8091/worker/event \
-  ./run_local_llm.sh
+cmake -S . -B build-vulkan -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-vulkan --target llama-server -j
+LD_LIBRARY_PATH=build-vulkan/bin ./build-vulkan/bin/llama-server --list-devices
 ```
+
+Kết quả cần liệt kê `Vulkan0`. Launcher mặc định tìm `llama-server` trong `PATH`, chọn `Vulkan0`, dùng `-ngl all` và không bật RPC Worker. Các mặc định này giữ toàn bộ layer model trên GPU; nếu model không vừa VRAM, server phải báo lỗi thay vì chuyển layer sang CPU. Model nhỏ và context thấp có thể cần thiết với GPU 4 GiB. Có thể dùng binary vừa build bằng:
+
+```bash
+LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server bash run_local_llm.sh
+```
+
+App Android hiện build backend RPC/CPU, chưa bật Vulkan/CUDA cho GPU điện thoại. Vì vậy launcher mặc định không gửi tác vụ tính toán tới Android Worker.
+
+### Bước 3: Chạy Master
+
+`run_local_llm.sh` gửi trạng thái load model tới các URL trong `WORKER_STATUS_TARGETS`; trạng thái này không có nghĩa điện thoại tham gia tính toán. Đặt biến này để cấu hình URL đầy đủ, phân cách bằng dấu phẩy:
+
+```bash
+WORKER_STATUS_TARGETS=http://IP_PHONE_1:8091/worker/event,http://IP_PHONE_2:8091/worker/event \
+  bash run_local_llm.sh
+```
+
+Không đặt `RPC_WORKERS` nếu chỉ muốn dùng GPU AMD cục bộ. Bật biến đó sẽ thêm các thiết bị RPC vào việc tính toán; bản Android hiện tại thực hiện tính toán trên CPU.
 
 Mặc định script bind HTTP API vào `127.0.0.1`, nên chỉ chương trình trên PC truy cập được. Để dùng web chat hoặc OpenAI API từ một thiết bị khác trong LAN, bind vào tất cả interface:
 
@@ -366,7 +384,7 @@ Khi Master là `llama-server` trên PC, app Android Worker hiển thị trạng 
 http://IP_PHONE:8091/worker/event
 ```
 
-`run_local_llm.sh` tự gửi trạng thái tới các Android Worker có cổng RPC `8090` trong `RPC_WORKERS`. Với địa chỉ khác, đặt `WORKER_STATUS_TARGETS` thành danh sách URL đầy đủ. PC Master chưa chuyển tiếp câu hỏi và câu trả lời tới Worker.
+`run_local_llm.sh` gửi trạng thái tới các URL trong `WORKER_STATUS_TARGETS`, độc lập với danh sách RPC. PC Master chưa chuyển tiếp câu hỏi và câu trả lời tới Worker.
 
 Việc chuyển tiếp trạng thái do script khởi chạy thực hiện, không phải `llama-server`.
 

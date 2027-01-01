@@ -3,21 +3,22 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${PROJECT_ROOT:-$SCRIPT_DIR}"
-# LD_LIBRARY_PATH prioritizes RPC build (contains libggml-rpc.so.1)
-export LD_LIBRARY_PATH="$SCRIPT_DIR/build-rpc/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-MODEL_PATH="${MODEL_PATH:-$PROJECT_ROOT/models/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B.Q4_K_M.gguf}"
+MODEL_PATH="${MODEL_PATH:-$PROJECT_ROOT/models/FluentlyQwen3-Coder-4B.Q5_K_M.gguf}"
 MODEL_PATH="${MODEL_PATH/#\~/$HOME}"
 MODEL_NAME="${MODEL_PATH##*/}"
 
-# Match llama-server `-c` with qnt-cli `QNT_CTX`.
-QNT_CTX="${QNT_CTX:-16384}"
-NGL="${NGL:-18}"
+# Use a small context and batches to fit the local GPU.
+QNT_CTX="${QNT_CTX:-8196}"
+NGL="${NGL:-all}"
+BATCH_SIZE="${BATCH_SIZE:-128}"
+UBATCH_SIZE="${UBATCH_SIZE:-64}"
+DEVICE="${DEVICE:-Vulkan0}"
 THREADS="${THREADS:-4}"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8090}"
-LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-$SCRIPT_DIR/build-rpc/bin/llama-server}"
-# Comma-separated HOST[:PORT] RPC workers (Android worker app listens on 8090).
-RPC_WORKERS="${RPC_WORKERS:-192.168.100.100:8090,192.168.100.197:8090,192.168.100.152:8090}"
+LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-llama-server}"
+RPC_WORKERS="${RPC_WORKERS-}"
+WORKER_STATUS_TARGETS="${WORKER_STATUS_TARGETS-http://192.168.100.100:8091/worker/event,http://192.168.100.197:8091/worker/event}"
 LLAMA_LOG_FILE="${LLAMA_LOG_FILE:-/tmp/llama_output.$$.log}"
 
 if [[ ! -f "$MODEL_PATH" ]]; then
@@ -27,10 +28,22 @@ if [[ ! -f "$MODEL_PATH" ]]; then
   exit 1
 fi
 
+if [[ "$LLAMA_SERVER_BIN" != */* ]]; then
+  SERVER_BIN_NAME="$LLAMA_SERVER_BIN"
+  if ! LLAMA_SERVER_BIN="$(command -v "$SERVER_BIN_NAME")"; then
+    echo "llama-server not found in PATH: $SERVER_BIN_NAME" >&2
+    exit 1
+  fi
+fi
+
 if [[ ! -x "$LLAMA_SERVER_BIN" ]]; then
   echo "llama-server not found or not executable: $LLAMA_SERVER_BIN" >&2
   exit 1
 fi
+
+SERVER_BIN_DIR="$(cd -- "$(dirname -- "$LLAMA_SERVER_BIN")" && pwd)"
+# Use backend libraries built with the selected llama-server binary.
+export LD_LIBRARY_PATH="$SERVER_BIN_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 if ! command -v curl >/dev/null 2>&1; then
   echo "curl is required to check llama-server readiness" >&2
@@ -46,36 +59,13 @@ if [[ -z "${LLAMA_API_KEY:-}" && -n "${AGENT_OPENAI_API_KEY:-}" ]]; then
   export LLAMA_API_KEY="$AGENT_OPENAI_API_KEY"
 fi
 
-worker_status_urls() {
-  local endpoint host port
-  local -a workers
-  IFS=',' read -r -a workers <<< "$RPC_WORKERS"
-  for endpoint in "${workers[@]}"; do
-    endpoint="${endpoint//[[:space:]]/}"
-    [[ -n "$endpoint" ]] || continue
-    if [[ "$endpoint" == *:* ]]; then
-      host="${endpoint%:*}"
-      port="${endpoint##*:}"
-    else
-      host="$endpoint"
-      port=8090
-    fi
-    [[ "$port" == "8090" ]] || continue
-    printf 'http://%s:8091/worker/event\n' "$host"
-  done
-}
-
 notify_workers() {
   local event_type="$1"
   local message="${2:-}"
   local payload target
   local -a targets
 
-  if [[ "${WORKER_STATUS_TARGETS+x}" ]]; then
-    IFS=',' read -r -a targets <<< "$WORKER_STATUS_TARGETS"
-  else
-    mapfile -t targets < <(worker_status_urls)
-  fi
+  IFS=',' read -r -a targets <<< "$WORKER_STATUS_TARGETS"
 
   [[ ${#targets[@]} -gt 0 ]] || return 0
   if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
@@ -99,14 +89,20 @@ server_args=(
   -ngl "$NGL"
   -t "$THREADS"
   -c "$QNT_CTX"
+  -b "$BATCH_SIZE"
+  -ub "$UBATCH_SIZE"
   -np 1
   -fa on
   -ctk q8_0
   -ctv q8_0
+  --fit off
   --jinja
   --host "$HOST"
   --port "$PORT"
 )
+if [[ -n "$DEVICE" ]]; then
+  server_args+=(--device "$DEVICE")
+fi
 if [[ -n "$RPC_WORKERS" ]]; then
   server_args+=(--rpc "$RPC_WORKERS")
 fi
