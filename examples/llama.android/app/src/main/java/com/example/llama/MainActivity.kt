@@ -47,6 +47,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
@@ -62,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rpcServersContainer: LinearLayout
     private lateinit var addRpcServerBtn: MaterialButton
     private lateinit var rpcStatusTv: TextView
+    private lateinit var workerLogTv: TextView
     private lateinit var tokenLogTv: TextView
     private val rpcServerRows = mutableListOf<View>()
 
@@ -92,6 +96,11 @@ class MainActivity : AppCompatActivity() {
     private val messages = mutableListOf<Message>()
     private val lastAssistantMsg = StringBuilder()
     private val messageAdapter = MessageAdapter(messages)
+    private val workerLogLines = mutableListOf<String>()
+    private val workerLogTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private var rpcClientMonitorJob: Job? = null
+    private var lastRpcClients: List<String> = emptyList()
+    private var pendingRpcClients: List<String> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,6 +122,7 @@ class MainActivity : AppCompatActivity() {
         rpcServersContainer = findViewById(R.id.rpc_servers_container)
         addRpcServerBtn = findViewById(R.id.add_rpc_server_btn)
         rpcStatusTv = findViewById(R.id.rpc_status_tv)
+        workerLogTv = findViewById(R.id.worker_log_tv)
         tokenLogTv = findViewById(R.id.token_log_tv)
         addRpcServerRow()
         addRpcServerBtn.setOnClickListener {
@@ -285,6 +295,11 @@ class MainActivity : AppCompatActivity() {
     private fun setWorkerMode(worker: Boolean) {
         isWorkerMode = worker
         if (!worker) {
+            rpcClientMonitorJob?.cancel()
+            rpcClientMonitorJob = null
+            lastRpcClients = emptyList()
+            pendingRpcClients = emptyList()
+            workerLogTv.visibility = View.GONE
             rpcServersContainer.visibility = View.VISIBLE
             addRpcServerBtn.visibility = View.VISIBLE
             rpcStatusTv.text = if (rpcServerRunning) {
@@ -299,9 +314,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        workerLogLines.clear()
+        workerLogTv.text = ""
+        workerLogTv.visibility = View.VISIBLE
         rpcServersContainer.visibility = View.GONE
         addRpcServerBtn.visibility = View.GONE
         rpcStatusTv.text = "Starting RPC server on 0.0.0.0:8090..."
+        appendWorkerLog("Starting Worker mode on 0.0.0.0:8090")
         isBusy = true
         updateUiControls()
 
@@ -351,8 +370,12 @@ class MainActivity : AppCompatActivity() {
                     if (started) {
                         rpcStatusTv.text =
                             "Worker RPC listening on 0.0.0.0:8090\nWaiting for Master to load model (status port $WORKER_STATUS_PORT)"
+                        appendWorkerLog("Worker RPC listening on 0.0.0.0:8090")
+                        appendWorkerLog("Worker status HTTP listening on 0.0.0.0:$WORKER_STATUS_PORT")
+                        startRpcClientMonitor()
                     } else {
                         rpcStatusTv.text = "Failed to start RPC server on 0.0.0.0:8090"
+                        appendWorkerLog("Failed to start RPC server on 0.0.0.0:8090")
                         isWorkerMode = false
                         workerModeSwitch.isChecked = false
                         rpcServersContainer.visibility = View.VISIBLE
@@ -366,6 +389,8 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to enter worker mode", e)
+                rpcClientMonitorJob?.cancel()
+                rpcClientMonitorJob = null
                 withContext(Dispatchers.Main) {
                     isBusy = false
                     isWorkerMode = false
@@ -373,6 +398,7 @@ class MainActivity : AppCompatActivity() {
                     rpcServersContainer.visibility = View.VISIBLE
                     addRpcServerBtn.visibility = View.VISIBLE
                     rpcStatusTv.text = "Failed to start RPC server: ${e.message ?: "unknown error"}"
+                    appendWorkerLog("Failed to start RPC server: ${e.message ?: "unknown error"}")
                     if (httpServer == null) {
                         startQntCliServer()
                     }
@@ -414,11 +440,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun appendWorkerLog(message: String) {
+        Log.i(TAG, "Worker log: $message")
+        runOnUiThread {
+            val ts = workerLogTimeFormat.format(Date())
+            workerLogLines.add("[$ts] $message")
+            while (workerLogLines.size > WORKER_LOG_MAX_LINES) {
+                workerLogLines.removeAt(0)
+            }
+            workerLogTv.text = workerLogLines.joinToString("\n")
+        }
+    }
+
+    private fun startRpcClientMonitor() {
+        rpcClientMonitorJob?.cancel()
+        lastRpcClients = emptyList()
+        pendingRpcClients = emptyList()
+        rpcClientMonitorJob = lifecycleScope.launch {
+            while (isActive && isWorkerMode) {
+                val clients = withContext(Dispatchers.IO) {
+                    runCatching { getEngine().getActiveRpcClients() }
+                        .onFailure { Log.w(TAG, "Failed to poll active RPC clients", it) }
+                        .getOrDefault(emptyList())
+                        .distinct()
+                        .sorted()
+                }
+                if (clients == pendingRpcClients) {
+                    if (clients != lastRpcClients) {
+                        val added = clients.filterNot { it in lastRpcClients }
+                        val removed = lastRpcClients.filterNot { it in clients }
+                        if (added.isNotEmpty()) {
+                            appendWorkerLog("Master RPC connected: ${added.joinToString()}")
+                        }
+                        if (removed.isNotEmpty()) {
+                            appendWorkerLog("Master RPC disconnected: ${removed.joinToString()}")
+                        }
+                        lastRpcClients = clients
+                    }
+                } else {
+                    pendingRpcClients = clients
+                }
+                delay(RPC_CLIENT_POLL_MS)
+            }
+        }
+    }
+
     private fun handleWorkerEvent(event: JSONObject) {
         if (!isWorkerMode) return
         when (event.optString("type")) {
             "model_loading" -> {
                 val model = event.optString("model")
+                appendWorkerLog(
+                    if (model.isNotBlank()) "Master status: loading model ($model)"
+                    else "Master status: loading model"
+                )
                 rpcStatusTv.text = if (model.isNotBlank()) {
                     "Worker: server is loading model ($model)..."
                 } else {
@@ -427,6 +502,10 @@ class MainActivity : AppCompatActivity() {
             }
             "model_loaded" -> {
                 val model = event.optString("model")
+                appendWorkerLog(
+                    if (model.isNotBlank()) "Master status: model loaded ($model)"
+                    else "Master status: model loaded"
+                )
                 resetConversationState()
                 rpcStatusTv.text = if (model.isNotBlank()) {
                     "Worker: server loaded model successfully ($model)"
@@ -437,12 +516,14 @@ class MainActivity : AppCompatActivity() {
             }
             "model_error" -> {
                 val message = event.optString("message")
+                appendWorkerLog("Master status: model error: $message")
                 rpcStatusTv.text = "Worker: server failed to load model: $message"
                 Toast.makeText(this, "Server failed to load model", Toast.LENGTH_LONG).show()
             }
             "prompt" -> {
                 val text = event.optString("text")
                 if (text.isEmpty()) return
+                appendWorkerLog("Master prompt received (${text.length} chars)")
                 val startIdx = messages.size
                 messages.add(Message(UUID.randomUUID().toString(), text, true))
                 lastAssistantMsg.clear()
@@ -453,6 +534,7 @@ class MainActivity : AppCompatActivity() {
             "answer" -> {
                 val text = event.optString("text")
                 if (text.isEmpty()) return
+                appendWorkerLog("Master answer received (${text.length} chars)")
                 val index = messages.size
                 messages.add(Message(UUID.randomUUID().toString(), text, false))
                 messageAdapter.notifyItemInserted(index)
@@ -460,8 +542,12 @@ class MainActivity : AppCompatActivity() {
                 rpcStatusTv.text = "Worker: server idle - model loaded"
             }
             "clear" -> {
+                appendWorkerLog("Master cleared context")
                 resetConversationState()
                 rpcStatusTv.text = "Worker: server cleared context - model loaded"
+            }
+            else -> {
+                appendWorkerLog("Master event: ${event.optString("type")}")
             }
         }
     }
@@ -980,6 +1066,8 @@ class MainActivity : AppCompatActivity() {
         private const val DIRECTORY_MODELS = "models"
         private const val FILE_EXTENSION_GGUF = ".gguf"
         private const val WORKER_STATUS_PORT = 8091
+        private const val WORKER_LOG_MAX_LINES = 8
+        private const val RPC_CLIENT_POLL_MS = 350L
 
         private const val BENCH_PROMPT_PROCESSING_TOKENS = 512
         private const val BENCH_TOKEN_GENERATION_TOKENS = 128

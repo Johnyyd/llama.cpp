@@ -50,6 +50,11 @@ interface InferenceEngine {
     suspend fun startRpcServer(endpoint: String = DEFAULT_RPC_ENDPOINT): Boolean
 
     /**
+     * Returns active RPC client peers while this device runs as a Worker.
+     */
+    fun getActiveRpcClients(): List<String>
+
+    /**
      * Unloads the currently loaded model.
      */
     fun cleanUp()

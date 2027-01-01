@@ -28,6 +28,44 @@
 
 namespace fs = std::filesystem;
 
+static std::mutex g_rpc_server_clients_mutex;
+static std::vector<std::string> g_rpc_server_clients;
+
+static void rpc_server_client_connected(const std::string & peer) {
+    std::lock_guard<std::mutex> lock(g_rpc_server_clients_mutex);
+    g_rpc_server_clients.push_back(peer);
+}
+
+static void rpc_server_client_disconnected(const std::string & peer) {
+    std::lock_guard<std::mutex> lock(g_rpc_server_clients_mutex);
+    auto it = std::find(g_rpc_server_clients.begin(), g_rpc_server_clients.end(), peer);
+    if (it != g_rpc_server_clients.end()) {
+        g_rpc_server_clients.erase(it);
+    }
+}
+
+static size_t ggml_backend_rpc_server_get_clients(char * out, size_t out_size) {
+    std::lock_guard<std::mutex> lock(g_rpc_server_clients_mutex);
+    if (out != nullptr && out_size > 0) {
+        out[0] = '\0';
+        size_t used = 0;
+        for (size_t i = 0; i < g_rpc_server_clients.size(); i++) {
+            const std::string & peer = g_rpc_server_clients[i];
+            const size_t sep = i > 0 ? 1 : 0;
+            if (used + sep + peer.size() + 1 > out_size) {
+                break;
+            }
+            if (sep) {
+                out[used++] = ',';
+            }
+            memcpy(out + used, peer.data(), peer.size());
+            used += peer.size();
+        }
+        out[used] = '\0';
+    }
+    return g_rpc_server_clients.size();
+}
+
 // macro for nicer error messages on server crash
 #define RPC_STATUS_ASSERT(x) if (!(x)) GGML_ABORT("Remote RPC server crashed or returned malformed response")
 
@@ -2947,9 +2985,12 @@ void ggml_backend_rpc_start_server(const char * endpoint, const char * cache_dir
             LOG_ERROR("Failed to accept client connection\n");
             return;
         }
-        LOG_INFO("Accepted client connection\n");
+        const std::string peer = client_socket->peer_address();
+        LOG_INFO("Accepted client connection from %s\n", peer.c_str());
+        rpc_server_client_connected(peer);
         rpc_serve_client(backends, cache_dir, client_socket);
-        LOG_INFO("Client connection closed\n");
+        rpc_server_client_disconnected(peer);
+        LOG_INFO("Client connection closed from %s\n", peer.c_str());
     }
     rpc_transport_shutdown();
     for (auto backend : backends) {
@@ -3291,6 +3332,9 @@ static void * ggml_backend_rpc_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (std::strcmp(name, "ggml_backend_rpc_start_server") == 0) {
         return (void *)ggml_backend_rpc_start_server;
+    }
+    if (std::strcmp(name, "ggml_backend_rpc_server_get_clients") == 0) {
+        return (void *)ggml_backend_rpc_server_get_clients;
     }
     if (std::strcmp(name, "ggml_backend_dev_graph_preprocess") == 0) {
         return (void *)ggml_backend_rpc_device_graph_preprocess;

@@ -105,6 +105,9 @@ if [[ -n "$DEVICE" ]]; then
 fi
 if [[ -n "$RPC_WORKERS" ]]; then
   server_args+=(--rpc "$RPC_WORKERS")
+  echo "RPC workers: $RPC_WORKERS"
+else
+  echo "warning: RPC_WORKERS is not set; Android devices will only receive status events, not RPC work" >&2
 fi
 
 : > "$LLAMA_LOG_FILE"

@@ -214,6 +214,31 @@ static int start_rpc_server_background(const std::string & endpoint) {
     return 0;
 }
 
+static std::string get_rpc_server_clients() {
+    ggml_backend_reg_t rpc_reg = get_rpc_backend_reg();
+    if (!rpc_reg) {
+        return {};
+    }
+    using get_clients_fn_t = size_t (*)(char *, size_t);
+    auto get_clients = (get_clients_fn_t) ggml_backend_reg_get_proc_address(
+            rpc_reg, "ggml_backend_rpc_server_get_clients");
+    if (!get_clients) {
+        return {};
+    }
+    char buf[1024] = {};
+    if (get_clients(buf, sizeof(buf)) == 0) {
+        return {};
+    }
+    return std::string(buf);
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_arm_aichat_internal_InferenceEngineImpl_nativeGetRpcClients(JNIEnv * env, jobject /*unused*/) {
+    const std::string clients = get_rpc_server_clients();
+    return env->NewStringUTF(clients.c_str());
+}
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_arm_aichat_internal_InferenceEngineImpl_init(JNIEnv *env, jobject /*unused*/, jstring nativeLibDir) {

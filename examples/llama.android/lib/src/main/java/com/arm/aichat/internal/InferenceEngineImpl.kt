@@ -89,6 +89,9 @@ internal class InferenceEngineImpl private constructor(
     private external fun nativeStartRpcServer(endpoint: String): Int
 
     @FastNative
+    private external fun nativeGetRpcClients(): String
+
+    @FastNative
     private external fun prepare(): Int
 
     @FastNative
@@ -296,6 +299,18 @@ internal class InferenceEngineImpl private constructor(
             Log.i(TAG, "RPC server started on $endpoint")
             true
         }
+
+    override fun getActiveRpcClients(): List<String> {
+        return try {
+            nativeGetRpcClients()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to get active RPC clients", e)
+            emptyList()
+        }
+    }
 
     /**
      * Clear the conversation context and KV cache without unloading the model

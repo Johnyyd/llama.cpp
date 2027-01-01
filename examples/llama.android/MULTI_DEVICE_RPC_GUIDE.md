@@ -308,7 +308,23 @@ WORKER_STATUS_TARGETS=http://IP_PHONE_1:8091/worker/event,http://IP_PHONE_2:8091
   bash run_local_llm.sh
 ```
 
-Không đặt `RPC_WORKERS` nếu chỉ muốn dùng GPU AMD cục bộ. Bật biến đó sẽ thêm các thiết bị RPC vào việc tính toán; bản Android hiện tại thực hiện tính toán trên CPU.
+Không đặt `RPC_WORKERS` nếu chỉ muốn dùng GPU AMD cục bộ. Bật biến đó sẽ thêm các thiết bị RPC vào việc tính toán; bản Android hiện tại thực hiện tính toán trên CPU. Nếu `RPC_WORKERS` trống, script chỉ gửi trạng thái tới điện thoại và không kết nối RPC để tính toán.
+
+Ví dụ dùng cả 2 điện thoại và PC Worker:
+
+```bash
+RPC_WORKERS=192.168.100.100:8090,192.168.100.197:8090,192.168.100.152:50052 \
+  LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server \
+  bash run_local_llm.sh
+```
+
+Android Worker hiển thị log ngay trên màn hình khi Master kết nối/ngắt kết nối RPC và khi nhận trạng thái `model_loading`, `model_loaded`, `model_error`. Có thể xem cùng nội dung qua logcat trên từng thiết bị:
+
+```bash
+adb logcat -s ai-chat MainActivity | grep -E "Accepted client connection|Client connection closed|Worker log"
+```
+
+Dòng `Accepted client connection from <IP>:<port>` xuất hiện ở logcat là bằng chứng socket RPC thực sự được chấp nhận; kết nối của Master thường giữ mở trong lúc model đang load và chạy inference.
 
 Mặc định script bind HTTP API vào `127.0.0.1`, nên chỉ chương trình trên PC truy cập được. Để dùng web chat hoặc OpenAI API từ một thiết bị khác trong LAN, bind vào tất cả interface:
 
@@ -384,7 +400,9 @@ Khi Master là `llama-server` trên PC, app Android Worker hiển thị trạng 
 http://IP_PHONE:8091/worker/event
 ```
 
-`run_local_llm.sh` gửi trạng thái tới các URL trong `WORKER_STATUS_TARGETS`, độc lập với danh sách RPC. PC Master chưa chuyển tiếp câu hỏi và câu trả lời tới Worker.
+`run_local_llm.sh` gửi trạng thái tới các URL trong `WORKER_STATUS_TARGETS`, độc lập với danh sách RPC. PC Master chưa chuyển tiếp câu hỏi và câu trả lời tới Worker. Android Worker ghi các sự kiện này và sự kiện kết nối/ngắt kết nối RPC vào TextView log trên màn hình Worker và vào logcat.
+
+Lưu ý: khi Master là `llama-server`, mục `model_loaded` ở log Android chỉ xác nhận script đã gửi event HTTP tới cổng `8091`. Để xác nhận phần cứng Android thực sự tham gia, cần thấy log `Master RPC connected: <IP>:<port>` trên màn hình Worker (hoặc `Accepted client connection from <IP>:<port>` trong logcat) và log `llama-server` phân layer cho thiết bị RPC tương ứng.
 
 Việc chuyển tiếp trạng thái do script khởi chạy thực hiện, không phải `llama-server`.
 

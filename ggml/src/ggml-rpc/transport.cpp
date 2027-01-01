@@ -8,6 +8,7 @@
 #  endif
 #  include <windows.h>
 #  include <winsock2.h>
+#  include <ws2tcpip.h>
 #else
 #  include <arpa/inet.h>
 #  include <sys/socket.h>
@@ -984,6 +985,36 @@ void socket_t::update_caps(const uint8_t * remote_caps) {
 
 const char * socket_t::transport_name() const {
     return pimpl->use_rdma ? "RDMA" : "TCP";
+}
+
+std::string socket_t::peer_address() const {
+    sockaddr_storage addr = {};
+#ifdef _WIN32
+    int addr_len = sizeof(addr);
+#else
+    socklen_t addr_len = sizeof(addr);
+#endif
+    if (getpeername(pimpl->fd, reinterpret_cast<sockaddr *>(&addr), &addr_len) != 0) {
+        return "unknown";
+    }
+    char host[INET6_ADDRSTRLEN] = {};
+    int port = 0;
+    if (addr.ss_family == AF_INET) {
+        const auto * a = reinterpret_cast<const sockaddr_in *>(&addr);
+        if (!inet_ntop(AF_INET, &a->sin_addr, host, sizeof(host))) {
+            return "unknown";
+        }
+        port = ntohs(a->sin_port);
+    } else if (addr.ss_family == AF_INET6) {
+        const auto * a = reinterpret_cast<const sockaddr_in6 *>(&addr);
+        if (!inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof(host))) {
+            return "unknown";
+        }
+        port = ntohs(a->sin6_port);
+    } else {
+        return "unknown";
+    }
+    return std::string(host) + ":" + std::to_string(port);
 }
 
 static bool is_valid_fd(sockfd_t sockfd) {
