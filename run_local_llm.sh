@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${PROJECT_ROOT:-$SCRIPT_DIR}"
-MODEL_PATH="${MODEL_PATH:-$PROJECT_ROOT/models/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B.Q4_K_M.gguf}"
+MODEL_PATH="${MODEL_PATH:-$PROJECT_ROOT/models/Qwen3-8B-abliterated.Q4_K_M.gguf}"
 MODEL_PATH="${MODEL_PATH/#\~/$HOME}"
 MODEL_NAME="${MODEL_PATH##*/}"
 
