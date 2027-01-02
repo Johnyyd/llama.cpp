@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="${PROJECT_ROOT:-$SCRIPT_DIR}"
-MODEL_PATH="${MODEL_PATH:-$PROJECT_ROOT/models/FluentlyQwen3-Coder-4B.Q5_K_M.gguf}"
+MODEL_PATH="${MODEL_PATH:-$PROJECT_ROOT/models/WhiteRabbitNeo-2.5-Qwen-2.5-Coder-7B.Q4_K_M.gguf}"
 MODEL_PATH="${MODEL_PATH/#\~/$HOME}"
 MODEL_NAME="${MODEL_PATH##*/}"
 
@@ -16,8 +16,16 @@ DEVICE="${DEVICE:-Vulkan0}"
 THREADS="${THREADS:-4}"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8090}"
-LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-llama-server}"
+if [[ -z "${LLAMA_SERVER_BIN:-}" ]]; then
+  if [[ -x "$PROJECT_ROOT/build-master-vulkan/bin/llama-server" ]]; then
+    LLAMA_SERVER_BIN="$PROJECT_ROOT/build-master-vulkan/bin/llama-server"
+  else
+    LLAMA_SERVER_BIN="llama-server"
+  fi
+fi
 RPC_WORKERS="${RPC_WORKERS-192.168.100.100:8090,192.168.100.197:8090,192.168.100.152:50052}"
+TENSOR_SPLIT="${TENSOR_SPLIT:-1,1,1,100}"
+VRAM_RESERVE_MIB="${VRAM_RESERVE_MIB:-410}"
 WORKER_STATUS_TARGETS="${WORKER_STATUS_TARGETS-http://192.168.100.100:8091/worker/event,http://192.168.100.197:8091/worker/event}"
 LLAMA_LOG_FILE="${LLAMA_LOG_FILE:-/tmp/llama_output.$$.log}"
 
@@ -95,13 +103,17 @@ server_args=(
   -fa on
   -ctk q8_0
   -ctv q8_0
-  --fit off
+  --fit on
+  --fit-target "$VRAM_RESERVE_MIB"
   --jinja
   --host "$HOST"
   --port "$PORT"
 )
 if [[ -n "$RPC_WORKERS" ]]; then
   server_args+=(--rpc "$RPC_WORKERS")
+  if [[ -n "$TENSOR_SPLIT" ]]; then
+    server_args+=(--tensor-split "$TENSOR_SPLIT")
+  fi
   if [[ "$DEVICE" =~ ^Vulkan([0-9]+)$ && -z "${GGML_VK_VISIBLE_DEVICES:-}" ]]; then
     export GGML_VK_VISIBLE_DEVICES="${BASH_REMATCH[1]}"
   fi

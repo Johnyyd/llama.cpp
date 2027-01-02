@@ -283,18 +283,18 @@ cmake --build build-master-hip --target llama-server -j
 # Intel SYCL hoặc Vulkan tương tự như trên
 ```
 
-Build `build-rpc` hiện tại có thể chỉ bật RPC mà chưa bật backend GPU. Với AMD Radeon chạy Vulkan, tạo build có backend Vulkan:
+Với AMD Radeon chạy Vulkan + RPC, tạo build `build-master-vulkan`:
 
 ```bash
-cmake -S . -B build-vulkan -DGGML_VULKAN=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build build-vulkan --target llama-server -j
-LD_LIBRARY_PATH=build-vulkan/bin ./build-vulkan/bin/llama-server --list-devices
+cmake -S . -B build-master-vulkan -DGGML_VULKAN=ON -DGGML_RPC=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-master-vulkan --target llama-server -j2
+LD_LIBRARY_PATH=build-master-vulkan/bin ./build-master-vulkan/bin/llama-server --list-devices
 ```
 
-Kết quả cần liệt kê `Vulkan0`. Launcher mặc định tìm `llama-server` trong `PATH`, chọn `Vulkan0`, dùng `-ngl all` và không bật RPC Worker. Các mặc định này giữ toàn bộ layer model trên GPU; nếu model không vừa VRAM, server phải báo lỗi thay vì chuyển layer sang CPU. Model nhỏ và context thấp có thể cần thiết với GPU 4 GiB. Có thể dùng binary vừa build bằng:
+Kết quả cần liệt kê `Vulkan0`. `run_local_llm.sh` tự động ưu tiên `./build-master-vulkan/bin/llama-server` nếu có, mặc định bật RPC với `TENSOR_SPLIT=1,1,1,100` (ưu tiên dồn vào `Vulkan0` trước, phần dư mới sang RPC) và bật `--fit on --fit-target 410` để chừa ~10% VRAM (410 MiB) cho hệ thống.
 
 ```bash
-LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server bash run_local_llm.sh
+bash run_local_llm.sh
 ```
 
 App Android hiện build backend RPC/CPU, chưa bật Vulkan/CUDA cho GPU điện thoại. Vì vậy launcher mặc định không gửi tác vụ tính toán tới Android Worker.
@@ -325,18 +325,18 @@ ss -ltnp | grep 50052
 tail -f /tmp/llama-rpc-worker.log
 ```
 
-Ví dụ dùng 2 điện thoại và laptop Worker trên Master:
+Ví dụ dùng 2 điện thoại và laptop Worker trên Master (dùng mặc định của script):
 
 ```bash
-LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server \
-  bash run_local_llm.sh
+bash run_local_llm.sh
 ```
 
 Hoặc truyền danh sách tường minh:
 
 ```bash
 RPC_WORKERS=192.168.100.100:8090,192.168.100.197:8090,192.168.100.152:50052 \
-  LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server \
+  TENSOR_SPLIT=1,1,1,100 \
+  VRAM_RESERVE_MIB=410 \
   bash run_local_llm.sh
 ```
 
