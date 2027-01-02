@@ -502,15 +502,23 @@ class MainActivity : AppCompatActivity() {
             }
             "model_loaded" -> {
                 val model = event.optString("model")
+                val message = event.optString("message")
                 appendWorkerLog(
                     if (model.isNotBlank()) "Master status: model loaded ($model)"
                     else "Master status: model loaded"
                 )
+                if (message.isNotBlank()) {
+                    appendWorkerLog("Hardware usage: $message")
+                }
                 resetConversationState()
-                rpcStatusTv.text = if (model.isNotBlank()) {
-                    "Worker: server loaded model successfully ($model)"
-                } else {
-                    "Worker: server loaded model successfully"
+                rpcStatusTv.text = buildString {
+                    append(
+                        if (model.isNotBlank()) "Worker: server loaded model successfully ($model)"
+                        else "Worker: server loaded model successfully"
+                    )
+                    if (message.isNotBlank()) {
+                        append("\n$message")
+                    }
                 }
                 Toast.makeText(this, "Server loaded model successfully", Toast.LENGTH_LONG).show()
             }

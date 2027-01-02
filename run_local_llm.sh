@@ -160,7 +160,24 @@ while kill -0 "$SERVER_PID" 2>/dev/null; do
   if grep -Fq 'model loaded' "$LLAMA_LOG_FILE" &&
     curl --silent --fail --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
     MODEL_READY=1
-    notify_workers model_loaded
+    usage_summary="$(python3 -c '
+import json, re, sys
+devs = {}
+with open(sys.argv[1], "r", errors="replace") as f:
+    for line in f:
+        try:
+            msg = json.loads(line).get("msg", "")
+        except Exception:
+            msg = line
+        m = re.search(r"load_tensors:\s+(\S+)\s+model buffer size\s*=\s*([0-9.]+\s*\w+)", msg)
+        if m:
+            devs[m.group(1)] = m.group(2)
+print(", ".join(f"{k}: {v}" for k, v in devs.items()))
+' "$LLAMA_LOG_FILE" 2>/dev/null || true)"
+    if [[ -n "$usage_summary" ]]; then
+      echo "Device allocation: $usage_summary"
+    fi
+    notify_workers model_loaded "$usage_summary"
     break
   fi
   sleep 1
