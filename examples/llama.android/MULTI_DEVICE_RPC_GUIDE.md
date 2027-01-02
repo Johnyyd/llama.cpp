@@ -308,12 +308,42 @@ WORKER_STATUS_TARGETS=http://IP_PHONE_1:8091/worker/event,http://IP_PHONE_2:8091
   bash run_local_llm.sh
 ```
 
-Không đặt `RPC_WORKERS` nếu chỉ muốn dùng GPU AMD cục bộ. Bật biến đó sẽ thêm các thiết bị RPC vào việc tính toán; bản Android hiện tại thực hiện tính toán trên CPU. Nếu `RPC_WORKERS` trống, script chỉ gửi trạng thái tới điện thoại và không kết nối RPC để tính toán.
+Không đặt `RPC_WORKERS` nếu chỉ muốn dùng GPU AMD cục bộ. Mặc định script dùng 2 điện thoại và laptop này `192.168.100.100:8090,192.168.100.197:8090,192.168.100.152:50052`; đặt `RPC_WORKERS=""` để tắt RPC hoàn toàn, hoặc truyền danh sách khác nếu cần. Khi RPC bật, script không truyền `--device Vulkan0` (vì `--device` sẽ loại toàn bộ thiết bị RPC). Thay vào đó script khóa GPU local bằng `GGML_VK_VISIBLE_DEVICES=0` (AMD Vulkan0) và để llama.cpp tự chọn cả GPU AMD lẫn các thiết bị RPC.
 
-Ví dụ dùng cả 2 điện thoại và PC Worker:
+Laptop này chạy Worker CPU ở cổng `50052`:
+
+```bash
+cd /home/tringuyen/Documents/GitHub/llama.cpp
+nohup ./build-rpc/bin/ggml-rpc-server -H 0.0.0.0 -p 50052 -t 4 -c \
+  > /tmp/llama-rpc-worker.log 2>&1 &
+```
+
+Kiểm tra Worker hoạt động:
+
+```bash
+ss -ltnp | grep 50052
+tail -f /tmp/llama-rpc-worker.log
+```
+
+Ví dụ dùng 2 điện thoại và laptop Worker trên Master:
+
+```bash
+LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server \
+  bash run_local_llm.sh
+```
+
+Hoặc truyền danh sách tường minh:
 
 ```bash
 RPC_WORKERS=192.168.100.100:8090,192.168.100.197:8090,192.168.100.152:50052 \
+  LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server \
+  bash run_local_llm.sh
+```
+
+Nếu đang dùng bản script cũ hơn, có thể chạy tạm bằng cách bỏ `DEVICE` để llama.cpp tự chọn devices:
+
+```bash
+DEVICE= RPC_WORKERS=192.168.100.100:8090,192.168.100.197:8090 \
   LLAMA_SERVER_BIN=./build-vulkan/bin/llama-server \
   bash run_local_llm.sh
 ```

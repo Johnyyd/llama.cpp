@@ -17,7 +17,7 @@ THREADS="${THREADS:-4}"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8090}"
 LLAMA_SERVER_BIN="${LLAMA_SERVER_BIN:-llama-server}"
-RPC_WORKERS="${RPC_WORKERS-}"
+RPC_WORKERS="${RPC_WORKERS-192.168.100.100:8090,192.168.100.197:8090,192.168.100.152:50052}"
 WORKER_STATUS_TARGETS="${WORKER_STATUS_TARGETS-http://192.168.100.100:8091/worker/event,http://192.168.100.197:8091/worker/event}"
 LLAMA_LOG_FILE="${LLAMA_LOG_FILE:-/tmp/llama_output.$$.log}"
 
@@ -100,13 +100,21 @@ server_args=(
   --host "$HOST"
   --port "$PORT"
 )
-if [[ -n "$DEVICE" ]]; then
-  server_args+=(--device "$DEVICE")
-fi
 if [[ -n "$RPC_WORKERS" ]]; then
   server_args+=(--rpc "$RPC_WORKERS")
+  if [[ "$DEVICE" =~ ^Vulkan([0-9]+)$ && -z "${GGML_VK_VISIBLE_DEVICES:-}" ]]; then
+    export GGML_VK_VISIBLE_DEVICES="${BASH_REMATCH[1]}"
+  fi
   echo "RPC workers: $RPC_WORKERS"
+  if [[ -n "${GGML_VK_VISIBLE_DEVICES:-}" ]]; then
+    echo "Local GPU: Vulkan device $GGML_VK_VISIBLE_DEVICES + RPC devices auto-selected"
+  else
+    echo "RPC enabled: local GPU(s) and RPC devices are auto-selected"
+  fi
 else
+  if [[ -n "$DEVICE" ]]; then
+    server_args+=(--device "$DEVICE")
+  fi
   echo "warning: RPC_WORKERS is not set; Android devices will only receive status events, not RPC work" >&2
 fi
 
