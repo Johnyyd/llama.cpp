@@ -291,13 +291,13 @@ cmake --build build-master-vulkan --target llama-server -j2
 LD_LIBRARY_PATH=build-master-vulkan/bin ./build-master-vulkan/bin/llama-server --list-devices
 ```
 
-Kết quả cần liệt kê `Vulkan0`. `run_local_llm.sh` tự động ưu tiên `./build-master-vulkan/bin/llama-server` nếu có, mặc định bật RPC với `TENSOR_SPLIT=1,1,1,100` (ưu tiên dồn vào `Vulkan0` trước, phần dư mới sang RPC) và bật `--fit on --fit-target 410` để chừa ~10% VRAM (410 MiB) cho hệ thống.
+Kết quả cần liệt kê `Vulkan0`. `run_local_llm.sh` tự động ưu tiên `./build-master-vulkan/bin/llama-server` nếu có, mặc định bật RPC với `TENSOR_SPLIT=1,1,1,1` để chia layer đều cho GPU local và 3 RPC Worker, và bật `--fit on --fit-target 410` để chừa ~10% VRAM (410 MiB) cho hệ thống.
 
 ```bash
 bash run_local_llm.sh
 ```
 
-App Android hiện build backend RPC/CPU, chưa bật Vulkan/CUDA cho GPU điện thoại. Vì vậy launcher mặc định không gửi tác vụ tính toán tới Android Worker.
+App Android hiện build backend RPC/CPU, chưa bật Vulkan/CUDA cho GPU điện thoại, nhưng vẫn tham gia tính toán bằng CPU/RAM khi Worker mode bật. Sau khi load model, Worker UI hiển thị dòng `Hardware usage: ...` với dung lượng model/context/compute của từng thiết bị.
 
 ### Bước 3: Chạy Master
 

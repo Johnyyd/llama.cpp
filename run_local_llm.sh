@@ -162,17 +162,43 @@ while kill -0 "$SERVER_PID" 2>/dev/null; do
     MODEL_READY=1
     usage_summary="$(python3 -c '
 import json, re, sys
-devs = {}
+
+def fmt(value):
+    return f"{value:.1f}".rstrip("0").rstrip(".")
+
+breakdown = None
+buffers = {}
 with open(sys.argv[1], "r", errors="replace") as f:
     for line in f:
         try:
-            msg = json.loads(line).get("msg", "")
+            obj = json.loads(line)
         except Exception:
-            msg = line
-        m = re.search(r"load_tensors:\s+(\S+)\s+model buffer size\s*=\s*([0-9.]+\s*\w+)", msg)
+            continue
+        if obj.get("type") == "fit_memory_breakdown":
+            breakdown = obj.get("data", {})
+            continue
+        msg = obj.get("msg", "")
+        m = re.search(r"load_tensors:\s+(\S+)\s+model buffer size\s*=\s*([0-9.]+)\s*(\w+)", msg)
         if m:
-            devs[m.group(1)] = m.group(2)
-print(", ".join(f"{k}: {v}" for k, v in devs.items()))
+            key = f"{m.group(1)} ({m.group(3)})"
+            buffers[key] = buffers.get(key, 0.0) + float(m.group(2))
+
+parts = []
+if breakdown:
+    unit = breakdown.get("unit", "MiB")
+    for row in breakdown.get("rows", []):
+        kind = row.get("kind")
+        if kind == "device":
+            name = row.get("description") or row.get("name") or "device"
+        elif kind == "host":
+            name = "Host"
+        else:
+            continue
+        used = row.get("model", 0) + row.get("context", 0) + row.get("compute", 0)
+        parts.append(f"{name}: {fmt(used)} {unit}")
+if not parts:
+    parts = [f"{k}: {fmt(v)}" for k, v in buffers.items()]
+print(", ".join(parts))
 ' "$LLAMA_LOG_FILE" 2>/dev/null || true)"
     if [[ -n "$usage_summary" ]]; then
       echo "Device allocation: $usage_summary"
